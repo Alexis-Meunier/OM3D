@@ -21,6 +21,10 @@ class ByteBuffer : NonCopyable {
 
         size_t byte_size() const;
 
+        void overwrite(const void* data, size_t size);
+        void read(void* data, size_t size) const;
+        void copy_from(const ByteBuffer& other);
+
         BufferMapping<byte> map_bytes(AccessType access = AccessType::ReadWrite);
 
     protected:

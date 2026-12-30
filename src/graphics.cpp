@@ -54,6 +54,12 @@ u32 buffer_usage_to_gl(BufferUsage usage) {
 
         case BufferUsage::Storage:
             return GL_SHADER_STORAGE_BUFFER;
+
+        case BufferUsage::DrawIndirect:
+            return GL_DRAW_INDIRECT_BUFFER;
+
+        case BufferUsage::DispatchIndirect:
+            return GL_DISPATCH_INDIRECT_BUFFER;
     }
 
     FATAL("Unknown usage value");

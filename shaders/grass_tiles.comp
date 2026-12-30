@@ -1,0 +1,51 @@
+#version 450
+
+#include "grass_structs.glsl"
+
+layout(local_size_x = 64) in;
+
+layout(binding = 2, std140) uniform Params {
+    GrassParams params;
+};
+
+layout(binding = 2, std430) readonly buffer Tiles {
+    GrassTile tiles[];
+};
+
+layout(binding = 3, std430) writeonly buffer VisibleTiles {
+    uint visible_tiles[];
+};
+
+layout(binding = 5, std430) buffer Indirect {
+    GrassIndirect indirect;
+};
+
+// Culling whole patches before single blades, with a margin for the movement of the blades: Jahrmann & Wimmer 2017
+void main() {
+    const uint index = gl_GlobalInvocationID.x;
+    if(index >= params.tile_count) {
+        return;
+    }
+
+    const GrassTile tile = tiles[index];
+
+    const float margin = params.blade_height * 2.0 + params.clump_size;
+    const vec3 box_min = vec3(tile.origin.x, tile.min_y, tile.origin.y) - margin;
+    const vec3 box_max = vec3(tile.origin.x + params.tile_size, tile.max_y, tile.origin.y + params.tile_size) + margin;
+
+    const vec3 closest = clamp(params.camera_pos, box_min, box_max);
+    if(distance(closest, params.camera_pos) > params.max_distance) {
+        return;
+    }
+
+    const vec3 center = (box_min + box_max) * 0.5 - params.camera_pos;
+    const vec3 extent = (box_max - box_min) * 0.5;
+    for(uint i = 0; i != 5; ++i) {
+        const vec3 n = params.frustum[i].xyz;
+        if(dot(center, n) < -dot(extent, abs(n))) {
+            return;
+        }
+    }
+
+    visible_tiles[atomicAdd(indirect.group_count_x, 1)] = index;
+}

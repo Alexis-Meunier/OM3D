@@ -10,8 +10,8 @@ namespace OM3D {
 
 class Texture;
 
-static constexpr std::string_view shader_path = "../../shaders/";
-static constexpr std::string_view data_path = "../../data/";
+static constexpr std::string_view shader_path = "../shaders/";
+static constexpr std::string_view data_path = "../data/";
 
 class GLHandle : NonCopyable {
     public:
@@ -50,6 +50,8 @@ enum class BufferUsage {
     Index,
     Uniform,
     Storage,
+    DrawIndirect,
+    DispatchIndirect,
 };
 
 enum class AccessType {
