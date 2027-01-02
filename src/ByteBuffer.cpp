@@ -36,6 +36,21 @@ size_t ByteBuffer::byte_size() const {
     return _size;
 }
 
+void ByteBuffer::overwrite(const void* data, size_t size) {
+    ALWAYS_ASSERT(size == _size, "Buffer can only be entirely overwritten");
+    glNamedBufferData(_handle.get(), size, data, GL_DYNAMIC_DRAW);
+}
+
+void ByteBuffer::read(void* data, size_t size) const {
+    DEBUG_ASSERT(size <= _size);
+    glGetNamedBufferSubData(_handle.get(), 0, size, data);
+}
+
+void ByteBuffer::copy_from(const ByteBuffer& other) {
+    DEBUG_ASSERT(other._size == _size);
+    glCopyNamedBufferSubData(other._handle.get(), _handle.get(), 0, 0, _size);
+}
+
 BufferMapping<byte> ByteBuffer::map_bytes(AccessType access) {
     return BufferMapping<byte>(map_internal(access), byte_size(), handle());
 }

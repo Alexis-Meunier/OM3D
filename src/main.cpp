@@ -5,6 +5,8 @@
 
 #include <graphics.h>
 #include <Scene.h>
+#include <Terrain.h>
+#include <Grass.h>
 #include <Texture.h>
 #include <Framebuffer.h>
 #include <TimestampQuery.h>
@@ -33,6 +35,11 @@ static DebugState debugState = LIGHTING;
 
 static std::string render_path = "bistro.glb";
 
+static bool grass_enabled = false;
+static bool show_grass = true;
+static std::unique_ptr<Terrain> terrain;
+static std::unique_ptr<Grass> grass;
+
 namespace OM3D {
 extern bool audit_bindings_before_draw;
 extern bool enable_prepass;
@@ -48,6 +55,9 @@ void parse_args(int argc, char** argv) {
         } else if(arg == "--z-prepass") {
             OM3D::enable_prepass = true;
         } else if(arg == "--g-buffer") {
+            OM3D::g_buffer_enabled = true;
+        } else if(arg == "--grass") {
+            grass_enabled = true;
             OM3D::g_buffer_enabled = true;
         } else if(arg == "--scene" || arg == "-s") {
             if (i == argc - 1)
@@ -147,6 +157,8 @@ void load_envmap(const std::string& filename) {
 void load_scene(const std::string& filename) {
     if(auto res = Scene::from_gltf(filename); res.is_ok) {
         scene = std::move(res.value);
+        grass = nullptr;
+        terrain = nullptr;
         scene->set_envmap(envmap);
         scene->set_ibl_intensity(ibl_intensity);
         scene->set_sun(sun_altitude, sun_azimuth, glm::vec3(sun_intensity));
@@ -193,6 +205,48 @@ bool load_file_window(Span<std::string> files, F&& load_func) {
     }
 
     return false;
+}
+
+void grass_menu() {
+    GrassSettings& settings = grass->settings();
+    const GrassStats& stats = grass->stats();
+
+    ImGui::Text("%.2fM blades in the field", stats.total_blades / 1000000.0f);
+    ImGui::Text("%uk blades drawn (%uk high LOD, %uk low LOD)",
+        (stats.high_lod_blades + stats.low_lod_blades) / 1000, stats.high_lod_blades / 1000, stats.low_lod_blades / 1000);
+    ImGui::Text("%u visible tiles", stats.visible_tiles);
+    ImGui::Checkbox("Show grass", &show_grass);
+
+    ImGui::Separator();
+
+    int density = int(settings.groups_per_side);
+    ImGui::SliderInt("Density", &density, 1, 12, "%d", ImGuiSliderFlags_AlwaysClamp);
+    settings.groups_per_side = u32(density);
+    ImGui::DragFloat("Blade height", &settings.blade_height, 0.01f, 0.1f, 2.0f, "%.2f m", ImGuiSliderFlags_AlwaysClamp);
+    ImGui::DragFloat("Blade width", &settings.blade_width, 0.001f, 0.005f, 0.2f, "%.3f m", ImGuiSliderFlags_AlwaysClamp);
+    ImGui::DragFloat("Clump size", &settings.clump_size, 0.01f, 0.1f, 5.0f, "%.2f m", ImGuiSliderFlags_AlwaysClamp);
+    ImGui::SliderFloat("Clump strength", &settings.clump_strength, 0.0f, 1.0f);
+
+    ImGui::Separator();
+
+    ImGui::DragFloat("LOD distance", &settings.lod_distance, 0.5f, 0.0f, 300.0f, "%.0f m", ImGuiSliderFlags_AlwaysClamp);
+    ImGui::DragFloat("Thinning start", &settings.density_start, 0.5f, 0.0f, 300.0f, "%.0f m", ImGuiSliderFlags_AlwaysClamp);
+    ImGui::DragFloat("Max distance", &settings.max_distance, 0.5f, 1.0f, 300.0f, "%.0f m", ImGuiSliderFlags_AlwaysClamp);
+    ImGui::SliderFloat("Density at max distance", &settings.min_density, 0.0f, 1.0f);
+
+    ImGui::Separator();
+
+    const char* wind_modes[] = {"None", "Uniform", "Realistic"};
+    int wind_mode = int(settings.wind_mode);
+    ImGui::Combo("Wind", &wind_mode, wind_modes, 3);
+    settings.wind_mode = WindMode(wind_mode);
+    ImGui::SliderFloat("Wind strength", &settings.wind_strength, 0.0f, 3.0f);
+    ImGui::SliderFloat("Wind direction", &settings.wind_angle, 0.0f, 360.0f, "%.0f deg");
+    if(settings.wind_mode == WindMode::Realistic) {
+        ImGui::SliderFloat("Wind speed", &settings.wind_speed, 0.0f, 30.0f, "%.1f m/s");
+        ImGui::DragFloat("Gust size", &settings.gust_size, 0.1f, 1.0f, 100.0f, "%.1f m", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SliderFloat("Turbulence", &settings.turbulence, 0.0f, 1.0f);
+    }
 }
 
 void gui(ImGuiRenderer& imgui) {
@@ -256,6 +310,11 @@ void gui(ImGuiRenderer& imgui) {
         if(scene && ImGui::BeginMenu("Scene Info")) {
             ImGui::Text("%u objects", u32(scene->objects().size()));
             ImGui::Text("%u point lights", u32(scene->point_lights().size()));
+            ImGui::EndMenu();
+        }
+
+        if(grass && ImGui::BeginMenu("Grass")) {
+            grass_menu();
             ImGui::EndMenu();
         }
 
@@ -369,7 +428,59 @@ void gui(ImGuiRenderer& imgui) {
     }
 }
 
+void load_grass_scene() {
+    terrain = std::make_unique<Terrain>(160.0f, 321);
+    grass = std::make_unique<Grass>(*terrain);
+
+    sun_bias = 0.4f;
+    sun_altitude = 40.0f;
+
+    scene = std::make_unique<Scene>();
+    scene->add_object(terrain->create_object());
+    scene->set_ibl_intensity(ibl_intensity);
+    scene->set_sun(sun_altitude, sun_azimuth, glm::vec3(sun_intensity));
+    scene->set_sun_bias(sun_bias);
+
+    const glm::vec3 position = glm::vec3(0.0f, terrain->height(glm::vec2(0.0f)) + 2.0f, 0.0f);
+    scene->camera().set_view(glm::lookAt(position, position + glm::vec3(1.0f, -0.15f, 0.6f), glm::vec3(0.0f, 1.0f, 0.0f)));
+
+    load_envmap(std::string(data_path) + "pretoria_gardens.jpg");
+}
+
+MeshData create_sphere_mesh() {
+    const u32 rings = 16;
+    const u32 sectors = 32;
+
+    MeshData mesh;
+    for(u32 r = 0; r <= rings; ++r) {
+        for(u32 s = 0; s <= sectors; ++s) {
+            const float theta = float(r) / float(rings) * glm::pi<float>();
+            const float phi = float(s) / float(sectors) * glm::two_pi<float>();
+            Vertex vertex{};
+            vertex.position = glm::vec3(std::sin(theta) * std::cos(phi), std::cos(theta), std::sin(theta) * std::sin(phi));
+            vertex.normal = vertex.position;
+            mesh.vertices.emplace_back(vertex);
+        }
+    }
+    
+    for(u32 r = 0; r != rings; ++r) {
+        for(u32 s = 0; s != sectors; ++s) {
+            const u32 i = r * (sectors + 1) + s;
+            const u32 below = i + sectors + 1;
+            for(const u32 index : {i, i + 1, below, i + 1, below + 1, below}) {
+                mesh.indices.push_back(index);
+            }
+        }
+    }
+    return mesh;
+}
+
 void load_default_scene() {
+    if(grass_enabled) {
+        load_grass_scene();
+        return;
+    }
+
     // -s accepts either a path (absolute or relative to the working directory) or a file name inside data/
     const std::string scene_path = std::filesystem::exists(render_path) ? render_path : std::string(data_path) + render_path;
     load_scene(scene_path);
@@ -503,8 +614,7 @@ int main(int argc, char** argv) {
     point_light_material.set_depth_write(false);
 
     const auto sphere_data = load_first_mesh_data(std::string(data_path) + "sphere.glb");
-    ALWAYS_ASSERT(sphere_data.is_ok, "Unable to load sphere.glb");
-    const StaticMesh light_sphere(sphere_data.value);
+    const StaticMesh light_sphere(sphere_data.is_ok ? sphere_data.value : create_sphere_mesh());
 
     for(;;) {
         glfwPollEvents();
@@ -534,6 +644,14 @@ int main(int argc, char** argv) {
         {
             PROFILE_GPU("Frame");
 
+            const bool draw_grass = grass && show_grass;
+            if(draw_grass) {
+                glPushDebugGroup(GL_DEBUG_SOURCE_APPLICATION, 0, -1, "Grass Generation");
+                grass->update(delta_time);
+                grass->generate(scene->camera(), renderer.size.y);
+                glPopDebugGroup();
+            }
+
             // Z-Prepass
             if (OM3D::enable_prepass) {
                 glPushDebugGroup(GL_DEBUG_SOURCE_APPLICATION, 0, -1, "Z-Prepass");
@@ -548,6 +666,9 @@ int main(int argc, char** argv) {
                     const float black[4] = {0.0f, 0.0f, 0.0f, 0.0f};
                     glClearBufferfv(GL_COLOR, 2, black);
                     scene->render_prepass(G_BUFFER_DEFERRED);
+                    if(draw_grass) {
+                        grass->render();
+                    }
                     glPopDebugGroup();
                 }
                 {
@@ -636,6 +757,8 @@ int main(int argc, char** argv) {
 
     // destroy scene and child OpenGL objects
     scene = nullptr;
+    grass = nullptr;
+    terrain = nullptr;
     envmap = nullptr;
     imgui = nullptr;
     tonemap_program = nullptr;

@@ -1,0 +1,181 @@
+#version 450
+
+#include "grass_structs.glsl"
+#include "noise.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 2, std140) uniform Params {
+    GrassParams params;
+};
+
+layout(binding = 2, std430) readonly buffer Tiles {
+    GrassTile tiles[];
+};
+
+layout(binding = 3, std430) readonly buffer VisibleTiles {
+    uint visible_tiles[];
+};
+
+layout(binding = 4, std430) writeonly buffer Blades {
+    GrassBlade blades[];
+};
+
+layout(binding = 5, std430) buffer Indirect {
+    GrassIndirect indirect;
+};
+
+layout(binding = 0) uniform sampler2D in_heightmap;
+
+#include "grass_wind.glsl"
+
+float terrain_height(vec2 p) {
+    const float size = float(textureSize(in_heightmap, 0).x);
+    const vec2 uv = ((p / params.terrain_size + 0.5) * (size - 1.0) + 0.5) / size;
+    return textureLod(in_heightmap, uv, 0.0).r;
+}
+
+vec3 terrain_normal(vec2 p) {
+    const float e = 0.5;
+    return normalize(vec3(
+        terrain_height(p - vec2(e, 0.0)) - terrain_height(p + vec2(e, 0.0)),
+        2.0 * e,
+        terrain_height(p - vec2(0.0, e)) - terrain_height(p + vec2(0.0, e))
+    ));
+}
+
+struct Clump {
+    vec2 center;
+    vec3 random;
+};
+
+// Voronoi clumps: closest of the 9 nearest points of a jittered grid: Ghost of Tsushima talk
+Clump find_clump(vec2 p) {
+    const vec2 scaled = p / params.clump_size;
+    const ivec2 base = ivec2(floor(scaled));
+
+    Clump clump;
+    float best = 1e10;
+    for(int y = -1; y <= 1; ++y) {
+        for(int x = -1; x <= 1; ++x) {
+            const ivec2 cell = base + ivec2(x, y);
+            const vec2 center = vec2(cell) + hash3(cell, 1u).xy;
+            const vec2 d = center - scaled;
+            const float dist = dot(d, d);
+            if(dist < best) {
+                best = dist;
+                clump.center = center * params.clump_size;
+                clump.random = hash3(cell, 2u);
+            }
+        }
+    }
+    return clump;
+}
+
+vec2 direction(float random) {
+    const float angle = random * 6.28318530718;
+    return vec2(cos(angle), sin(angle));
+}
+
+void main() {
+    const GrassTile tile = tiles[visible_tiles[gl_WorkGroupID.x]];
+
+    const uint blades_per_side = params.groups_per_side * 8;
+    const uvec2 group = uvec2(gl_WorkGroupID.y % params.groups_per_side, gl_WorkGroupID.y / params.groups_per_side);
+    const uvec2 in_tile = group * 8 + gl_LocalInvocationID.xy;
+
+    const float spacing = params.tile_size / float(blades_per_side);
+    const ivec2 cell = ivec2(round(tile.origin / params.tile_size)) * int(blades_per_side) + ivec2(in_tile);
+
+    // One blade per invocation: grid position + random offset. Ghost of Tsushima talk
+    const vec3 random_a = hash3(cell, 3u);
+    vec2 pos = tile.origin + (vec2(in_tile) + random_a.xy) * spacing;
+    float ground = terrain_height(pos);
+
+
+    const vec3 to_blade = vec3(pos.x, ground + params.blade_height * 0.5, pos.y) - params.camera_pos;
+    const float dist = length(to_blade);
+    if(dist > params.max_distance) {
+        return;
+    }
+
+    const float radius = params.blade_height * 1.5 + params.clump_size * params.clump_strength;
+    for(uint i = 0; i != 5; ++i) {
+        if(dot(to_blade, params.frustum[i].xyz) < -radius) {
+            return;
+        }
+    }
+
+    // Thinning out blades with the distance: same idea as the distance test of Jahrmann & Wimmer 2017
+    const float falloff = clamp((dist - params.density_start) / max(params.max_distance - params.density_start, 0.001), 0.0, 1.0);
+    const float keep = mix(1.15, params.min_density, sqrt(falloff));
+    const float fade = smoothstep(0.0, 0.15, keep - random_a.z)
+                     * clamp((params.max_distance - dist) / (params.max_distance * 0.1), 0.0, 1.0);
+    if(fade <= 0.01) {
+        return;
+    }
+
+
+    const vec3 random_b = hash3(cell, 4u);
+    const vec3 random_c = hash3(cell, 5u);
+
+    const Clump clump = find_clump(pos);
+    const vec2 to_clump = clump.center - pos;
+
+    // Pull blades toward the center of the clump. Ghost of Tsushima talk
+    pos += to_clump * params.clump_strength * 0.25;
+    pos = clamp(pos, vec2(-0.499 * params.terrain_size), vec2(0.499 * params.terrain_size));
+    ground = terrain_height(pos);
+
+    const vec3 normal = terrain_normal(pos);
+
+    const float patches = value_noise(pos / 9.0, 6u) * 0.65 + value_noise(pos / 3.1, 7u) * 0.35;
+    const float vigor = smoothstep(0.05, 0.4, patches) * smoothstep(0.6, 0.8, normal.y);
+    if(vigor < random_b.x * 0.5) {
+        return;
+    }
+
+    // Blades of a clump all face the same direction, or away from its center. Ghost of Tsushima talk
+    const vec2 clump_facing = clump.random.x < 0.5
+        ? direction(clump.random.y)
+        : -to_clump / max(length(to_clump), 0.001);
+    vec2 facing = mix(direction(random_b.y), clump_facing, params.clump_strength * 0.75);
+    facing = length(facing) > 0.001 ? normalize(facing) : vec2(1.0, 0.0);
+
+    // Clumps also change the height of their blades. Ghost of Tsushima talk
+    const float clump_height = mix(1.0, mix(0.6, 1.25, clump.random.z), params.clump_strength);
+    const float height = params.blade_height * clump_height * mix(0.65, 1.1, random_b.z) * mix(0.45, 1.0, vigor);
+    const float width = params.blade_width * mix(0.7, 1.2, random_c.x) / pow(clamp(keep, 0.05, 1.0), 0.8);
+
+    const float tilt = mix(0.15, 0.75, random_c.y);
+    const float bend = mix(0.3, 1.0, random_c.z);
+
+    const vec2 lean = wind_lean(sample_wind(pos), facing, height, random_b.x);
+
+    const float dryness = value_noise(pos / 14.0, 8u);
+    const float color_variation = clamp(dryness * 0.5 + clump.random.y * 0.3 + random_c.x * 0.2, 0.0, 1.0);
+
+
+    // The compute shader writes the instance count of an indirect draw, without going through the CPU: Jahrmann & Wimmer 2017
+    if(atomicAdd(indirect.total_blades, 1) >= params.blade_capacity) {
+        return;
+    }
+
+    const bool high_lod = dist < params.lod_distance * mix(0.8, 1.2, random_b.y);
+    const uint index = high_lod
+        ? atomicAdd(indirect.high_instance_count, 1)
+        : params.blade_capacity - 1 - atomicAdd(indirect.low_instance_count, 1);
+
+    GrassBlade blade;
+    blade.position = vec3(pos.x, ground, pos.y);
+    blade.height = height * fade;
+    blade.ground_normal = normal;
+    blade.width = width;
+    blade.facing = facing;
+    blade.wind = lean;
+    blade.tilt = tilt;
+    blade.bend = bend;
+    blade.random = random_b.x;
+    blade.color_variation = color_variation;
+    blades[index] = blade;
+}
