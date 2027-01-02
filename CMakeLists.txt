@@ -51,3 +51,4 @@ file(GLOB_RECURSE SHADER_FILES
 add_executable(OM3D ${SOURCE_FILES} ${EXTERNAL_FILES} ${SHADER_FILES})
 target_link_libraries(OM3D glfw)
 target_compile_options(OM3D PUBLIC ${COMPILE_OPTIONS})
+target_compile_definitions(OM3D PRIVATE OM3D_ROOT="${CMAKE_SOURCE_DIR}/")
