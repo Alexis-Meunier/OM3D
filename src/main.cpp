@@ -456,11 +456,13 @@ MeshData create_sphere_mesh() {
         for(u32 s = 0; s <= sectors; ++s) {
             const float theta = float(r) / float(rings) * glm::pi<float>();
             const float phi = float(s) / float(sectors) * glm::two_pi<float>();
-            Vertex& vertex = mesh.vertices.emplace_back();
+            Vertex vertex{};
             vertex.position = glm::vec3(std::sin(theta) * std::cos(phi), std::cos(theta), std::sin(theta) * std::sin(phi));
             vertex.normal = vertex.position;
+            mesh.vertices.emplace_back(vertex);
         }
     }
+    
     for(u32 r = 0; r != rings; ++r) {
         for(u32 s = 0; s != sectors; ++s) {
             const u32 i = r * (sectors + 1) + s;
