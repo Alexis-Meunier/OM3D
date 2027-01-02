@@ -10,8 +10,8 @@ namespace OM3D {
 
 class Texture;
 
-static constexpr std::string_view shader_path = "../shaders/";
-static constexpr std::string_view data_path = "../data/";
+static constexpr std::string_view shader_path = OM3D_ROOT "shaders/";
+static constexpr std::string_view data_path = OM3D_ROOT "data/";
 
 class GLHandle : NonCopyable {
     public:
